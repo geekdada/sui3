@@ -7,9 +7,12 @@ import { getCredentialEncryptionKey, getDb } from '#/lib/env'
 import { domainFromUrl } from '#/lib/icons'
 import { TAILNET_DNS_DISCOVERY_ERROR_CODE } from '#/lib/tailscale-errors'
 import {
+  applyTailscaleServicePath,
   fetchTailscaleServicesSnapshot,
+  normalizeTailscaleServicePath,
   shouldRefreshTailscaleCache,
   type TailscaleCachedService,
+  type TailscaleServiceItem,
   type TailscaleSettingsSummary,
 } from '#/lib/tailscale-service'
 
@@ -33,6 +36,16 @@ type SaveTailscaleSettingsInput = {
   clientId: string
   clientSecret?: string
   tailnetDnsNameFallback?: string
+}
+
+type TailscaleServiceOverrideRow = {
+  service_id: string
+  path: string
+}
+
+type UpdateTailscaleServicePathInput = {
+  serviceId: string
+  path: string
 }
 
 async function readIntegration(): Promise<TailscaleIntegrationRow | null> {
@@ -64,8 +77,89 @@ function readCachedServices(row: TailscaleIntegrationRow): TailscaleCachedServic
   }
 }
 
+async function readServiceOverrides(): Promise<Map<string, string>> {
+  const { results } = await getDb()
+    .prepare(`SELECT service_id, path FROM tailscale_service_overrides`)
+    .all<TailscaleServiceOverrideRow>()
+  const overrides = new Map<string, string>()
+  for (const row of results ?? []) {
+    if (typeof row.service_id === 'string' && typeof row.path === 'string') {
+      overrides.set(row.service_id, row.path)
+    }
+  }
+  return overrides
+}
+
+async function reconcileServiceOverrides(
+  services: TailscaleCachedService[],
+  legacyIdAliases?: Record<string, string>,
+): Promise<void> {
+  const existing = await readServiceOverrides()
+  if (existing.size === 0) return
+
+  const db = getDb()
+  const activeIds = new Set(services.map((service) => service.id))
+  const now = nowSeconds()
+
+  if (legacyIdAliases) {
+    for (const [legacyId, canonicalId] of Object.entries(legacyIdAliases)) {
+      const legacyPath = existing.get(legacyId)
+      if (!legacyPath || existing.has(canonicalId) || !activeIds.has(canonicalId)) {
+        continue
+      }
+      await db
+        .prepare(
+          `INSERT INTO tailscale_service_overrides (service_id, path, updated_at)
+           VALUES (?, ?, ?)
+           ON CONFLICT(service_id) DO UPDATE SET
+             path = excluded.path,
+             updated_at = excluded.updated_at`,
+        )
+        .bind(canonicalId, legacyPath, now)
+        .run()
+      existing.set(canonicalId, legacyPath)
+    }
+  }
+
+  for (const serviceId of existing.keys()) {
+    if (activeIds.has(serviceId)) continue
+    await db
+      .prepare(`DELETE FROM tailscale_service_overrides WHERE service_id = ?`)
+      .bind(serviceId)
+      .run()
+  }
+}
+
+function enrichServices(
+  services: TailscaleCachedService[],
+  overrides: Map<string, string>,
+): TailscaleServiceItem[] {
+  return services.map((service) => {
+    const rawPath = overrides.get(service.id) ?? ''
+    let path = ''
+    let url = service.url
+    if (rawPath) {
+      try {
+        path = normalizeTailscaleServicePath(rawPath)
+        url = applyTailscaleServicePath(service.url, path)
+      } catch {
+        path = ''
+        url = service.url
+      }
+    }
+    return {
+      id: service.id,
+      name: service.name,
+      baseUrl: service.url,
+      url,
+      path,
+    }
+  })
+}
+
 function summaryFromRow(
   row: TailscaleIntegrationRow | null,
+  overrides: Map<string, string>,
 ): TailscaleSettingsSummary {
   if (!row) {
     return {
@@ -73,16 +167,19 @@ function summaryFromRow(
       clientId: '',
       tailnetDnsName: '',
       serviceCount: 0,
+      services: [],
       lastSyncAt: null,
       lastSyncAttemptAt: null,
       lastSyncError: null,
     }
   }
+  const services = enrichServices(readCachedServices(row), overrides)
   return {
     configured: true,
     clientId: row.client_id,
     tailnetDnsName: row.tailnet_dns_name,
-    serviceCount: readCachedServices(row).length,
+    serviceCount: services.length,
+    services,
     lastSyncAt: row.last_sync_at,
     lastSyncAttemptAt: row.last_sync_attempt_at,
     lastSyncError: row.last_sync_error,
@@ -144,6 +241,7 @@ async function syncRow(
         INTEGRATION_ID,
       )
       .run()
+    await reconcileServiceOverrides(result.services, result.legacyIdAliases)
     return result.services
   } catch (error) {
     const safeError = safeSyncError(error)
@@ -160,7 +258,9 @@ async function syncRow(
 }
 
 export async function getTailscaleSettings(): Promise<TailscaleSettingsSummary> {
-  return summaryFromRow(await readIntegration())
+  const row = await readIntegration()
+  if (!row) return summaryFromRow(null, new Map())
+  return summaryFromRow(row, await readServiceOverrides())
 }
 
 export async function saveTailscaleSettings(
@@ -224,6 +324,39 @@ export async function saveTailscaleSettings(
       now,
     )
     .run()
+  await reconcileServiceOverrides(result.services, result.legacyIdAliases)
+
+  return getTailscaleSettings()
+}
+
+export async function updateTailscaleServicePath(
+  input: UpdateTailscaleServicePathInput,
+): Promise<TailscaleSettingsSummary> {
+  const row = await readIntegration()
+  if (!row) throw new Error('Tailscale is not configured')
+  const exists = readCachedServices(row).some(
+    (service) => service.id === input.serviceId,
+  )
+  if (!exists) throw new Error('Tailscale service not found')
+
+  const normalizedPath = normalizeTailscaleServicePath(input.path)
+  if (normalizedPath === '') {
+    await getDb()
+      .prepare(`DELETE FROM tailscale_service_overrides WHERE service_id = ?`)
+      .bind(input.serviceId)
+      .run()
+  } else {
+    await getDb()
+      .prepare(
+        `INSERT INTO tailscale_service_overrides (service_id, path, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(service_id) DO UPDATE SET
+           path = excluded.path,
+           updated_at = excluded.updated_at`,
+      )
+      .bind(input.serviceId, normalizedPath, nowSeconds())
+      .run()
+  }
 
   return getTailscaleSettings()
 }
@@ -236,10 +369,12 @@ export async function refreshTailscaleServices(): Promise<TailscaleSettingsSumma
 }
 
 export async function deleteTailscaleSettings(): Promise<void> {
-  await getDb()
+  const db = getDb()
+  await db
     .prepare(`DELETE FROM tailscale_integration WHERE id = ?`)
     .bind(INTEGRATION_ID)
     .run()
+  await db.prepare(`DELETE FROM tailscale_service_overrides`).run()
 }
 
 export async function getTailscaleStartpageCategory() {
@@ -267,6 +402,7 @@ export async function getTailscaleStartpageCategory() {
     }
   }
 
+  const enriched = enrichServices(services, await readServiceOverrides())
   return {
     id: TAILSCALE_CATEGORY_ID,
     name: 'Tailscale Services',
@@ -274,10 +410,10 @@ export async function getTailscaleStartpageCategory() {
     sort_order: Number.MAX_SAFE_INTEGER,
     emptyMessage: unavailable
       ? 'Tailscale services are unavailable.'
-      : services.length === 0
+      : enriched.length === 0
         ? 'No Tailscale services listen on port 80 or 443.'
         : undefined,
-    apps: services.map((service, index) => ({
+    apps: enriched.map((service, index) => ({
       id: service.id,
       category_id: TAILSCALE_CATEGORY_ID,
       name: service.name,

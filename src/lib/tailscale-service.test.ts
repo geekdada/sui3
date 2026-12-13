@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
+  applyTailscaleServicePath,
   discoverTailnetDnsName,
   fetchTailscaleServicesSnapshot,
   normalizeTailnetDnsName,
+  normalizeTailscaleServicePath,
   normalizeTailscaleServices,
   shouldRefreshTailscaleCache,
 } from '#/lib/tailscale-service'
@@ -76,6 +78,63 @@ describe('Tailscale service normalization', () => {
         url: 'https://nullable.tail1234.ts.net/',
       },
     ])
+  })
+
+  it('prefers stable Tailscale service IDs when present', () => {
+    const services = normalizeTailscaleServices(
+      {
+        vipServices: [
+          {
+            id: 'vrf411111111CNTRL',
+            name: 'svc:web',
+            displayName: 'Web App',
+            ports: ['tcp:443'],
+          },
+        ],
+      },
+      'tail1234.ts.net',
+    )
+
+    expect(services).toEqual([
+      {
+        id: 'tailscale:vrf411111111CNTRL',
+        name: 'Web App',
+        url: 'https://web.tail1234.ts.net/',
+      },
+    ])
+  })
+
+  it('normalizes relative service paths and rejects host overrides', () => {
+    expect(normalizeTailscaleServicePath('')).toBe('')
+    expect(normalizeTailscaleServicePath('   ')).toBe('')
+    expect(normalizeTailscaleServicePath('/')).toBe('')
+    expect(normalizeTailscaleServicePath('admin')).toBe('/admin')
+    expect(normalizeTailscaleServicePath(' /admin/dashboard/ ')).toBe(
+      '/admin/dashboard/',
+    )
+    expect(normalizeTailscaleServicePath('/ui?tab=1#top')).toBe('/ui?tab=1#top')
+    expect(normalizeTailscaleServicePath('?tab=1')).toBe('/?tab=1')
+    expect(normalizeTailscaleServicePath('#top')).toBe('/#top')
+
+    expect(() =>
+      normalizeTailscaleServicePath('https://evil.example/admin'),
+    ).toThrow('relative path')
+    expect(() => normalizeTailscaleServicePath('//evil.example/admin')).toThrow(
+      'relative path',
+    )
+    expect(() => normalizeTailscaleServicePath('/\\evil.example')).toThrow(
+      'relative path',
+    )
+    expect(() => normalizeTailscaleServicePath('/has space')).toThrow(
+      'relative path',
+    )
+
+    expect(
+      applyTailscaleServicePath('https://web.tail1234.ts.net/', ''),
+    ).toBe('https://web.tail1234.ts.net/')
+    expect(
+      applyTailscaleServicePath('https://web.tail1234.ts.net/', 'admin/ui'),
+    ).toBe('https://web.tail1234.ts.net/admin/ui')
   })
 
   it('rejects malformed service payloads', () => {
@@ -198,6 +257,7 @@ describe('Tailscale API client', () => {
       return Response.json({
         vipServices: [
           {
+            id: 'vrf411111111CNTRL',
             name: 'svc:web',
             displayName: 'Web App',
             addrs: ['100.64.0.1'],
@@ -218,11 +278,14 @@ describe('Tailscale API client', () => {
       tailnetDnsName: 'tail1234.ts.net',
       services: [
         {
-          id: 'tailscale:svc:web',
+          id: 'tailscale:vrf411111111CNTRL',
           name: 'Web App',
           url: 'https://web.tail1234.ts.net/',
         },
       ],
+      legacyIdAliases: {
+        'tailscale:svc:web': 'tailscale:vrf411111111CNTRL',
+      },
     })
     expect(requests).toContain(
       'https://api.tailscale.com/api/v2/tailnet/-/vip-services',
@@ -276,6 +339,7 @@ describe('Tailscale API client', () => {
           url: 'https://web.tail1234.ts.net/',
         },
       ],
+      legacyIdAliases: {},
     })
 
     expect(requests).toHaveLength(3)
@@ -329,6 +393,7 @@ describe('Tailscale API client', () => {
           url: 'https://web.manual-tailnet.ts.net/',
         },
       ],
+      legacyIdAliases: {},
     })
   })
 

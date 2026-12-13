@@ -8,6 +8,7 @@ const DEFAULT_TIMEOUT_MS = 10_000
 
 const tokenResponseSchema = z.object({ access_token: z.string().min(1) })
 const serviceSchema = z.object({
+  id: z.string().min(1).nullish(),
   name: z.string().min(1),
   displayName: z.string().nullish(),
   ports: z.array(z.string()),
@@ -31,9 +32,18 @@ export type TailscaleCachedService = {
   url: string
 }
 
+export type TailscaleServiceItem = {
+  id: string
+  name: string
+  baseUrl: string
+  url: string
+  path: string
+}
+
 export type TailscaleServicesSnapshot = {
   tailnetDnsName: string
   services: TailscaleCachedService[]
+  legacyIdAliases?: Record<string, string>
 }
 
 export type TailscaleSettingsSummary = {
@@ -41,6 +51,7 @@ export type TailscaleSettingsSummary = {
   clientId: string
   tailnetDnsName: string
   serviceCount: number
+  services: TailscaleServiceItem[]
   lastSyncAt: number | null
   lastSyncAttemptAt: number | null
   lastSyncError: string | null
@@ -70,6 +81,52 @@ type FetchTailscaleServicesSnapshotInput = {
 }
 
 const DNS_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
+const PATH_SCHEME = /^[a-zA-Z][a-zA-Z0-9+.-]*:/
+const INVALID_PATH_CHARS = /[\s\\]|[\u0000-\u001f\u007f]/
+const MAX_SERVICE_PATH_LENGTH = 2048
+
+export function normalizeTailscaleServicePath(value: string): string {
+  const trimmed = value.trim()
+  if (trimmed === '' || trimmed === '/') return ''
+  if (trimmed.length > MAX_SERVICE_PATH_LENGTH) {
+    throw new Error('Tailscale service path must be 2048 characters or fewer')
+  }
+  if (
+    INVALID_PATH_CHARS.test(trimmed) ||
+    PATH_SCHEME.test(trimmed) ||
+    trimmed.startsWith('//')
+  ) {
+    throw new Error(
+      'Tailscale service path must be a relative path (e.g. /admin)',
+    )
+  }
+  const candidate = trimmed.startsWith('/') ? trimmed : `/${trimmed}`
+  let parsed: URL
+  try {
+    parsed = new URL(candidate, 'https://example.invalid')
+  } catch {
+    throw new Error(
+      'Tailscale service path must be a relative path (e.g. /admin)',
+    )
+  }
+  if (parsed.origin !== 'https://example.invalid') {
+    throw new Error(
+      'Tailscale service path must be a relative path (e.g. /admin)',
+    )
+  }
+  const normalized = `${parsed.pathname}${parsed.search}${parsed.hash}`
+  return normalized === '/' ? '' : normalized
+}
+
+export function applyTailscaleServicePath(
+  baseUrl: string,
+  path: string | null | undefined,
+): string {
+  const normalized = normalizeTailscaleServicePath(path ?? '')
+  if (!normalized) return baseUrl
+  const base = new URL(baseUrl)
+  return new URL(normalized, base.origin).toString()
+}
 
 export function normalizeTailnetDnsName(value: string): string {
   const hostname = value.trim().replace(/\.$/, '').toLowerCase()
@@ -127,10 +184,13 @@ function includesTcpPort(value: string, port: 80 | 443): boolean {
   return start <= port && port <= end
 }
 
-export function normalizeTailscaleServices(
+function parseTailscaleServices(
   payload: unknown,
   tailnetDnsName: string,
-): TailscaleCachedService[] {
+): {
+  services: TailscaleCachedService[]
+  legacyIdAliases: Record<string, string>
+} {
   const parsed = servicesResponseSchema.safeParse(payload)
   if (!parsed.success) {
     throw new Error('Invalid Tailscale Services response')
@@ -142,6 +202,7 @@ export function normalizeTailscaleServices(
   const merged = new Map<
     string,
     {
+      apiId?: string
       name: string
       displayName?: string
       label: string
@@ -157,8 +218,10 @@ export function normalizeTailscaleServices(
     const http = service.ports.some((port) => includesTcpPort(port, 80))
     const https = service.ports.some((port) => includesTcpPort(port, 443))
     if (!http && !https) continue
+    const apiId = service.id?.trim() || previous?.apiId
     const displayName = service.displayName?.trim() || previous?.displayName
     merged.set(service.name, {
+      apiId,
       name: service.name,
       displayName,
       label,
@@ -167,17 +230,32 @@ export function normalizeTailscaleServices(
     })
   }
 
-  return [...merged.values()]
+  const legacyIdAliases: Record<string, string> = {}
+  const normalized = [...merged.values()]
     .map((service) => {
       const protocol = service.https ? 'https' : 'http'
       const name = service.displayName || service.name.replace(/^svc:/, '')
+      const legacyId = `tailscale:${service.name}`
+      const id = service.apiId ? `tailscale:${service.apiId}` : legacyId
+      if (id !== legacyId) {
+        legacyIdAliases[legacyId] = id
+      }
       return {
-        id: `tailscale:${service.name}`,
+        id,
         name,
         url: `${protocol}://${service.label}.${suffix}/`,
       }
     })
     .sort((a, b) => a.name.localeCompare(b.name))
+
+  return { services: normalized, legacyIdAliases }
+}
+
+export function normalizeTailscaleServices(
+  payload: unknown,
+  tailnetDnsName: string,
+): TailscaleCachedService[] {
+  return parseTailscaleServices(payload, tailnetDnsName).services
 }
 
 async function requestWithTimeout(
@@ -276,8 +354,10 @@ export async function fetchTailscaleServicesSnapshot({
     }
     tailnetDnsName = normalizeTailnetDnsName(tailnetDnsNameFallback)
   }
+  const parsed = parseTailscaleServices(servicesResult.value, tailnetDnsName)
   return {
     tailnetDnsName,
-    services: normalizeTailscaleServices(servicesResult.value, tailnetDnsName),
+    services: parsed.services,
+    legacyIdAliases: parsed.legacyIdAliases,
   }
 }

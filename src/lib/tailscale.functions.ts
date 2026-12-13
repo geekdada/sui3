@@ -7,6 +7,7 @@ import {
   getTailscaleSettings,
   refreshTailscaleServices,
   saveTailscaleSettings,
+  updateTailscaleServicePath,
 } from '#/lib/tailscale.server'
 
 function noStore() {
@@ -43,6 +44,19 @@ export const refreshTailscaleServicesFn = createServerFn({ method: 'POST' })
   .handler(async () => {
     noStore()
     return refreshTailscaleServices()
+  })
+
+export const updateTailscaleServicePathFn = createServerFn({ method: 'POST' })
+  .middleware([requireAuthMiddleware])
+  .validator(
+    z.object({
+      serviceId: z.string().trim().min(1).max(256),
+      path: z.string().max(2048),
+    }),
+  )
+  .handler(async ({ data }) => {
+    noStore()
+    return updateTailscaleServicePath(data)
   })
 
 export const deleteTailscaleSettingsFn = createServerFn({ method: 'POST' })
