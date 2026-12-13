@@ -9,7 +9,7 @@ import {
 } from '#/lib/tailscale-service'
 
 const iconBtnClass =
-  'inline-flex shrink-0 items-center justify-center border bg-card p-1.5 text-foreground transition-shadow hover:shadow-brut-stroke-sm'
+  'inline-flex size-7 shrink-0 items-center justify-center border bg-card p-0 text-foreground transition-shadow hover:shadow-brut-stroke-sm'
 
 function originFromBaseUrl(baseUrl: string): string {
   try {
@@ -74,7 +74,7 @@ export default function TailscaleServiceRow({
   const busy = disabled || saving
 
   return (
-    <li className="border bg-card px-2.5 py-2">
+    <li className="border bg-card px-2 py-1.5">
       {editing ? (
         <form
           onSubmit={(event) => {
@@ -85,21 +85,23 @@ export default function TailscaleServiceRow({
           onKeyDown={(event) => {
             if (event.key === 'Escape') {
               event.preventDefault()
+              event.stopPropagation()
+              event.nativeEvent.stopPropagation()
               cancel()
             }
           }}
-          className="flex flex-col gap-2"
+          className="flex flex-col gap-1.5"
         >
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5">
             <FeatherIcon
               name="Server"
-              size={15}
+              size={14}
               className="shrink-0 text-muted-foreground"
             />
             <span className="truncate text-sm font-medium">{service.name}</span>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
+          <div className="flex flex-wrap items-center gap-1.5 sm:flex-nowrap">
             <div className="flex min-w-0 flex-1 items-center gap-1.5">
               <span className="hidden shrink-0 font-mono text-xs text-muted-foreground sm:inline">
                 {origin}
@@ -114,14 +116,14 @@ export default function TailscaleServiceRow({
                 autoFocus
                 autoComplete="off"
                 spellCheck={false}
-                placeholder="/path (leave blank for root)"
+                placeholder="/path"
                 aria-label={`Path for ${service.name}`}
                 aria-invalid={error !== null}
-                className="h-8 font-mono text-base sm:text-sm"
+                className="h-7 px-2 py-0.5 font-mono text-base sm:text-xs md:text-xs"
               />
             </div>
 
-            <div className="flex shrink-0 items-center gap-1.5">
+            <div className="flex shrink-0 items-center gap-1">
               <Button
                 type="submit"
                 variant="outline"
@@ -129,7 +131,7 @@ export default function TailscaleServiceRow({
                 className={iconBtnClass}
                 aria-label={`Save path for ${service.name}`}
               >
-                {saving ? <Spinner /> : <FeatherIcon name="Check" size={16} />}
+                {saving ? <Spinner /> : <FeatherIcon name="Check" size={14} />}
               </Button>
               <Button
                 type="button"
@@ -139,7 +141,7 @@ export default function TailscaleServiceRow({
                 className={iconBtnClass}
                 aria-label="Cancel edit"
               >
-                <FeatherIcon name="X" size={16} />
+                <FeatherIcon name="X" size={14} />
               </Button>
             </div>
           </div>

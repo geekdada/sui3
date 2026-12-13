@@ -19,7 +19,7 @@ import { tailscaleSettingsSchema } from '#/lib/form-schemas'
 import { invalidateAppData } from '#/lib/queries'
 import { getTailnetDnsDiscoveryErrorMessage } from '#/lib/tailscale-errors'
 import type { TailscaleSettingsSummary } from '#/lib/tailscale-service'
-import TailscaleServiceRow from './TailscaleServiceRow'
+import TailscaleServicesDialog from './TailscaleServicesDialog'
 
 type PendingAction = 'save' | 'refresh' | 'disconnect'
 type Notice = { kind: 'success' | 'error'; text: string }
@@ -44,6 +44,7 @@ export default function TailscaleSettingsPanel({
 
   const [pending, setPending] = useState<PendingAction | null>(null)
   const [notice, setNotice] = useState<Notice | null>(null)
+  const [servicesDialogOpen, setServicesDialogOpen] = useState(false)
   const [showTailnetFallback, setShowTailnetFallback] = useState(
     getTailnetDnsDiscoveryErrorMessage(settings.lastSyncError ?? '') !== null,
   )
@@ -124,14 +125,9 @@ export default function TailscaleSettingsPanel({
     serviceId: string,
     path: string,
   ): Promise<string | null> {
-    setNotice(null)
     try {
       await updateServicePath({ data: { serviceId, path } })
       await invalidateAppData(queryClient)
-      setNotice({
-        kind: 'success',
-        text: path ? 'Service path saved.' : 'Service path cleared.',
-      })
       return null
     } catch (error) {
       return error instanceof Error
@@ -278,6 +274,14 @@ export default function TailscaleSettingsPanel({
           </Button>
           <Button
             type="button"
+            variant="outline"
+            disabled={!settings.configured || pending !== null}
+            onClick={() => setServicesDialogOpen(true)}
+          >
+            Edit paths
+          </Button>
+          <Button
+            type="button"
             variant="destructive"
             disabled={!settings.configured || pending !== null}
             onClick={disconnect}
@@ -291,61 +295,30 @@ export default function TailscaleSettingsPanel({
       </form>
 
       {settings.configured ? (
-        <>
-          <dl className="mt-5 grid max-w-2xl grid-cols-2 gap-3 text-sm sm:grid-cols-4">
-            <div>
-              <dt className="text-xs text-muted-foreground">Status</dt>
-              <dd className="m-0 font-medium">Configured</dd>
-            </div>
-            <div>
-              <dt className="text-xs text-muted-foreground">Services</dt>
-              <dd className="m-0 font-mono tabular-nums">
-                {settings.serviceCount}
-              </dd>
-            </div>
-            <div className="col-span-2">
-              <dt className="text-xs text-muted-foreground">
-                Tailnet DNS name
-              </dt>
-              <dd className="m-0 font-mono text-xs">
-                {settings.tailnetDnsName}
-              </dd>
-            </div>
-            <div className="col-span-2">
-              <dt className="text-xs text-muted-foreground">Last sync</dt>
-              <dd className="m-0 font-mono text-xs tabular-nums">
-                {formatUtc(settings.lastSyncAt)}
-              </dd>
-            </div>
-          </dl>
-
-          <div className="mt-6 max-w-2xl">
-            <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
-              <h3 className="label-brut m-0 text-xs text-foreground">
-                Service paths
-              </h3>
-              <p className="m-0 text-xs text-muted-foreground">
-                Optional path appended to each service URL.
-              </p>
-            </div>
-            {settings.services.length > 0 ? (
-              <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
-                {settings.services.map((service) => (
-                  <TailscaleServiceRow
-                    key={service.id}
-                    service={service}
-                    disabled={pending !== null}
-                    onSavePath={saveServicePath}
-                  />
-                ))}
-              </ul>
-            ) : (
-              <p className="m-0 text-sm text-muted-foreground">
-                No Tailscale services listen on port 80 or 443.
-              </p>
-            )}
+        <dl className="mt-5 grid max-w-2xl grid-cols-2 gap-3 text-sm sm:grid-cols-4">
+          <div>
+            <dt className="text-xs text-muted-foreground">Status</dt>
+            <dd className="m-0 font-medium">Configured</dd>
           </div>
-        </>
+          <div>
+            <dt className="text-xs text-muted-foreground">Services</dt>
+            <dd className="m-0 font-mono tabular-nums">
+              {settings.serviceCount}
+            </dd>
+          </div>
+          <div className="col-span-2">
+            <dt className="text-xs text-muted-foreground">Tailnet DNS name</dt>
+            <dd className="m-0 font-mono text-xs">
+              {settings.tailnetDnsName}
+            </dd>
+          </div>
+          <div className="col-span-2">
+            <dt className="text-xs text-muted-foreground">Last sync</dt>
+            <dd className="m-0 font-mono text-xs tabular-nums">
+              {formatUtc(settings.lastSyncAt)}
+            </dd>
+          </div>
+        </dl>
       ) : null}
 
       {shownError ? (
@@ -359,6 +332,13 @@ export default function TailscaleSettingsPanel({
           <AlertDescription>{notice.text}</AlertDescription>
         </Alert>
       ) : null}
+      <TailscaleServicesDialog
+        open={servicesDialogOpen}
+        onOpenChange={setServicesDialogOpen}
+        services={settings.services}
+        disabled={pending !== null}
+        onSavePath={saveServicePath}
+      />
       {confirmDialogElement}
     </section>
   )
