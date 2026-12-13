@@ -73,13 +73,5 @@
     "workbox-core": "^7.4.1",
     "workbox-precaching": "^7.4.1",
     "wrangler": "^4.111.0"
-  },
-  "pnpm": {
-    "onlyBuiltDependencies": [
-      "esbuild",
-      "lightningcss",
-      "workerd",
-      "sharp"
-    ]
   }
 }
