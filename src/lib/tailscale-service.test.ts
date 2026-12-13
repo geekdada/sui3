@@ -42,6 +42,42 @@ describe('Tailscale service normalization', () => {
     ])
   })
 
+  it('prefers displayName when set and falls back to the service name', () => {
+    const services = normalizeTailscaleServices(
+      {
+        vipServices: [
+          {
+            name: 'svc:zeta',
+            displayName: '  Alpha Dashboard  ',
+            ports: ['tcp:80'],
+          },
+          { name: 'svc:zeta', ports: ['tcp:443'] },
+          { name: 'svc:blank', displayName: '   ', ports: ['tcp:443'] },
+          { name: 'svc:nullable', displayName: null, ports: ['tcp:443'] },
+        ],
+      },
+      'tail1234.ts.net',
+    )
+
+    expect(services).toEqual([
+      {
+        id: 'tailscale:svc:zeta',
+        name: 'Alpha Dashboard',
+        url: 'https://zeta.tail1234.ts.net/',
+      },
+      {
+        id: 'tailscale:svc:blank',
+        name: 'blank',
+        url: 'https://blank.tail1234.ts.net/',
+      },
+      {
+        id: 'tailscale:svc:nullable',
+        name: 'nullable',
+        url: 'https://nullable.tail1234.ts.net/',
+      },
+    ])
+  })
+
   it('rejects malformed service payloads', () => {
     expect(() =>
       normalizeTailscaleServices({ services: [] }, 'tail1234.ts.net'),
@@ -163,6 +199,7 @@ describe('Tailscale API client', () => {
         vipServices: [
           {
             name: 'svc:web',
+            displayName: 'Web App',
             addrs: ['100.64.0.1'],
             ports: ['tcp:443'],
             tags: ['tag:web'],
@@ -182,7 +219,7 @@ describe('Tailscale API client', () => {
       services: [
         {
           id: 'tailscale:svc:web',
-          name: 'web',
+          name: 'Web App',
           url: 'https://web.tail1234.ts.net/',
         },
       ],

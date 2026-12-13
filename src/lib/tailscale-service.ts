@@ -9,6 +9,7 @@ const DEFAULT_TIMEOUT_MS = 10_000
 const tokenResponseSchema = z.object({ access_token: z.string().min(1) })
 const serviceSchema = z.object({
   name: z.string().min(1),
+  displayName: z.string().nullish(),
   ports: z.array(z.string()),
 })
 const servicesResponseSchema = z.union([
@@ -140,7 +141,13 @@ export function normalizeTailscaleServices(
   const suffix = normalizeTailnetDnsName(tailnetDnsName)
   const merged = new Map<
     string,
-    { name: string; label: string; http: boolean; https: boolean }
+    {
+      name: string
+      displayName?: string
+      label: string
+      http: boolean
+      https: boolean
+    }
   >()
 
   for (const service of services) {
@@ -150,8 +157,10 @@ export function normalizeTailscaleServices(
     const http = service.ports.some((port) => includesTcpPort(port, 80))
     const https = service.ports.some((port) => includesTcpPort(port, 443))
     if (!http && !https) continue
+    const displayName = service.displayName?.trim() || previous?.displayName
     merged.set(service.name, {
       name: service.name,
+      displayName,
       label,
       http: (previous?.http ?? false) || http,
       https: (previous?.https ?? false) || https,
@@ -161,7 +170,7 @@ export function normalizeTailscaleServices(
   return [...merged.values()]
     .map((service) => {
       const protocol = service.https ? 'https' : 'http'
-      const name = service.name.replace(/^svc:/, '')
+      const name = service.displayName || service.name.replace(/^svc:/, '')
       return {
         id: `tailscale:${service.name}`,
         name,
